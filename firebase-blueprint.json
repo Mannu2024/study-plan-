@@ -1,0 +1,174 @@
+{
+  "entities": {
+    "StudyProfile": {
+      "title": "StudyProfile",
+      "description": "User exam setup, schedule preferences, exam pattern memory, streak, and reminder settings.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "examName": { "type": "string", "maxLength": 160 },
+        "examDate": { "type": "string", "maxLength": 20, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "startDate": { "type": "string", "maxLength": 20, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "dailyHours": { "type": "number" },
+        "offDays": { "type": "array", "description": "Days of week (0-6) marked as off days, max 6 items" },
+        "revisionDays": { "type": "number" },
+        "examPatternSummary": { "type": "string", "maxLength": 4000 },
+        "language": { "type": "string", "enum": ["en", "hi"] },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "reminderEnabled": { "type": "boolean" },
+        "reminderTime": { "type": "string", "maxLength": 10, "pattern": "^\\d{2}:\\d{2}$" },
+        "streakCount": { "type": "number" },
+        "lastStudyDate": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "examName",
+        "examDate",
+        "startDate",
+        "dailyHours",
+        "offDays",
+        "revisionDays",
+        "examPatternSummary",
+        "language",
+        "theme",
+        "reminderEnabled",
+        "reminderTime",
+        "streakCount",
+        "lastStudyDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SyllabusTopic": {
+      "title": "SyllabusTopic",
+      "description": "Individual syllabus topic scheduled onto a specific study date with notes, key points, and completion status.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "paper": { "type": "string", "maxLength": 60 },
+        "unit": { "type": "string", "maxLength": 160 },
+        "title": { "type": "string", "maxLength": 200 },
+        "subtopics": { "type": "array", "description": "Up to 20 subtopics" },
+        "weightage": { "type": "number" },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "estimatedMinutes": { "type": "number" },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "keyPoints": { "type": "array", "description": "Up to 12 key bullet points" },
+        "notes": { "type": "string", "maxLength": 8000 },
+        "sourceLabel": { "type": "string", "maxLength": 160 },
+        "scheduledDate": { "type": "string", "maxLength": 20 },
+        "completed": { "type": "boolean" },
+        "completedAt": { "type": "string", "maxLength": 40 },
+        "needsRevision": { "type": "boolean" },
+        "orderIndex": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "paper",
+        "unit",
+        "title",
+        "subtopics",
+        "weightage",
+        "difficulty",
+        "estimatedMinutes",
+        "summary",
+        "keyPoints",
+        "notes",
+        "sourceLabel",
+        "scheduledDate",
+        "completed",
+        "completedAt",
+        "needsRevision",
+        "orderIndex",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudyMaterial": {
+      "title": "StudyMaterial",
+      "description": "Uploaded or pasted syllabus and study material source record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "fileType": { "type": "string", "enum": ["text", "pdf", "docx", "image", "chat"] },
+        "contentExcerpt": { "type": "string", "maxLength": 12000 },
+        "topicsAddedCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "fileType", "contentExcerpt", "topicsAddedCount", "createdAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Persistent conversation message with the UGC NET study assistant.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "maxLength": 12000 },
+        "actionSummary": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "role", "content", "actionSummary", "createdAt"]
+    },
+    "PracticeQuiz": {
+      "title": "PracticeQuiz",
+      "description": "Daily topic MCQ set or weekly UGC NET exam-pattern mock test.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "quizType": { "type": "string", "enum": ["daily", "weekly_mock"] },
+        "dateKey": { "type": "string", "maxLength": 20 },
+        "durationMinutes": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "score": { "type": "number" },
+        "status": { "type": "string", "enum": ["in_progress", "completed"] },
+        "questions": { "type": "array", "description": "Up to 30 UGC NET MCQ items" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "title",
+        "quizType",
+        "dateKey",
+        "durationMinutes",
+        "totalQuestions",
+        "score",
+        "status",
+        "questions",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/StudyProfile" },
+      "description": "Per-user UGC NET study profile, exam date, schedule settings, exam pattern, and streak."
+    },
+    "/users/{userId}/topics/{topicId}": {
+      "schema": { "$ref": "#/entities/SyllabusTopic" },
+      "description": "All syllabus units and topics mapped across the user's study calendar."
+    },
+    "/users/{userId}/materials/{materialId}": {
+      "schema": { "$ref": "#/entities/StudyMaterial" },
+      "description": "Log of uploaded files and pasted syllabus/study notes."
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Chat history with the context-aware UGC NET assistant."
+    },
+    "/users/{userId}/quizzes/{quizId}": {
+      "schema": { "$ref": "#/entities/PracticeQuiz" },
+      "description": "Generated daily practice MCQs and weekly mock tests."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "UGC NET Smart Study Planner",
+  "description": "Smart UGC NET exam preparation planner that maps 100% of your syllabus across your remaining days with daily study schedules, revision cycles, MCQ practice, mock tests, and an AI tutor in English and Hindi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,322 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened global helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function parentProfileExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isValidStringList(listVal, maxLen) {
+      return listVal is list
+        && listVal.size() <= maxLen
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 300));
+    }
+
+    function isValidNumberList(listVal, maxLen) {
+      return listVal is list
+        && listVal.size() <= maxLen
+        && (listVal.size() == 0 || (listVal[0] is number && listVal[0] >= 0 && listVal[0] <= 6));
+    }
+
+    function isValidQuestionList(listVal, maxLen) {
+      return listVal is list
+        && listVal.size() >= 1
+        && listVal.size() <= maxLen
+        && listVal[0] is map
+        && listVal[0].question is string
+        && listVal[0].question.size() <= 1000;
+    }
+
+    // Validation Blueprints (synchronized with firebase-blueprint.json)
+    function isValidStudyProfile(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'displayName', 'examName', 'examDate', 'startDate',
+          'dailyHours', 'offDays', 'revisionDays', 'examPatternSummary',
+          'language', 'theme', 'reminderEnabled', 'reminderTime',
+          'streakCount', 'lastStudyDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'displayName', 'examName', 'examDate', 'startDate',
+          'dailyHours', 'offDays', 'revisionDays', 'examPatternSummary',
+          'language', 'theme', 'reminderEnabled', 'reminderTime',
+          'streakCount', 'lastStudyDate', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.examName is string && data.examName.size() >= 1 && data.examName.size() <= 160
+        && data.examDate is string && data.examDate.size() <= 20 && data.examDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.startDate is string && data.startDate.size() <= 20 && data.startDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.dailyHours is number && data.dailyHours >= 0.5 && data.dailyHours <= 18
+        && isValidNumberList(data.offDays, 6)
+        && data.revisionDays is number && data.revisionDays >= 0 && data.revisionDays <= 14
+        && data.examPatternSummary is string && data.examPatternSummary.size() <= 4000
+        && data.language in ['en', 'hi']
+        && data.theme in ['light', 'dark']
+        && data.reminderEnabled is bool
+        && data.reminderTime is string && data.reminderTime.size() <= 10 && data.reminderTime.matches('^\\d{2}:\\d{2}$')
+        && data.streakCount is number && data.streakCount >= 0 && data.streakCount <= 3650
+        && data.lastStudyDate is string && data.lastStudyDate.size() <= 20
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSyllabusTopic(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'paper', 'unit', 'title', 'subtopics', 'weightage',
+          'difficulty', 'estimatedMinutes', 'summary', 'keyPoints', 'notes',
+          'sourceLabel', 'scheduledDate', 'completed', 'completedAt',
+          'needsRevision', 'orderIndex', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'paper', 'unit', 'title', 'subtopics', 'weightage',
+          'difficulty', 'estimatedMinutes', 'summary', 'keyPoints', 'notes',
+          'sourceLabel', 'scheduledDate', 'completed', 'completedAt',
+          'needsRevision', 'orderIndex', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.paper is string && data.paper.size() >= 1 && data.paper.size() <= 60
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 160
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && isValidStringList(data.subtopics, 20)
+        && data.weightage is number && data.weightage >= 1 && data.weightage <= 10
+        && data.difficulty in ['easy', 'medium', 'hard']
+        && data.estimatedMinutes is number && data.estimatedMinutes >= 10 && data.estimatedMinutes <= 600
+        && data.summary is string && data.summary.size() <= 2000
+        && isValidStringList(data.keyPoints, 12)
+        && data.notes is string && data.notes.size() <= 8000
+        && data.sourceLabel is string && data.sourceLabel.size() <= 160
+        && data.scheduledDate is string && data.scheduledDate.size() <= 20
+        && data.completed is bool
+        && data.completedAt is string && data.completedAt.size() <= 40
+        && data.needsRevision is bool
+        && data.orderIndex is number && data.orderIndex >= 0 && data.orderIndex <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudyMaterial(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'title', 'fileType', 'contentExcerpt', 'topicsAddedCount', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'title', 'fileType', 'contentExcerpt', 'topicsAddedCount', 'createdAt'
+        ])
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.fileType in ['text', 'pdf', 'docx', 'image', 'chat']
+        && data.contentExcerpt is string && data.contentExcerpt.size() <= 12000
+        && data.topicsAddedCount is number && data.topicsAddedCount >= 0 && data.topicsAddedCount <= 500
+        && data.createdAt is timestamp;
+    }
+
+    function isValidChatMessage(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'role', 'content', 'actionSummary', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'role', 'content', 'actionSummary', 'createdAt'
+        ])
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.role in ['user', 'assistant']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 12000
+        && data.actionSummary is string && data.actionSummary.size() <= 400
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPracticeQuiz(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'title', 'quizType', 'dateKey', 'durationMinutes',
+          'totalQuestions', 'score', 'status', 'questions', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'title', 'quizType', 'dateKey', 'durationMinutes',
+          'totalQuestions', 'score', 'status', 'questions', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.quizType in ['daily', 'weekly_mock']
+        && data.dateKey is string && data.dateKey.size() <= 20
+        && data.durationMinutes is number && data.durationMinutes >= 5 && data.durationMinutes <= 180
+        && data.totalQuestions is number && data.totalQuestions >= 1 && data.totalQuestions <= 50
+        && data.score is number && data.score >= 0 && data.score <= 100
+        && data.status in ['in_progress', 'completed']
+        && isValidQuestionList(data.questions, 30)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection 1: /users/{userId}
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidStudyProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidStudyProfile(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Update schedule & exam configuration
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'examName', 'examDate', 'startDate', 'dailyHours', 'offDays', 'revisionDays', 'examPatternSummary', 'updatedAt'
+          ]) ||
+          // Action 2: Update exam pattern summary from chat
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'examPatternSummary', 'updatedAt'
+          ]) ||
+          // Action 3: Update UI preferences and reminders
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'language', 'theme', 'reminderEnabled', 'reminderTime', 'updatedAt'
+          ]) ||
+          // Action 4: Update study streak
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'streakCount', 'lastStudyDate', 'updatedAt'
+          ])
+        );
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Collection 2: /users/{userId}/topics/{topicId}
+      match /topics/{topicId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(topicId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(topicId)
+          && isValidSyllabusTopic(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentProfileExists(userId);
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(topicId)
+          && isValidSyllabusTopic(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentProfileExists(userId)
+          && (
+            // Action 1: Toggle completion status
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'completed', 'completedAt', 'updatedAt'
+            ]) ||
+            // Action 2: Toggle needs revision flag
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'needsRevision', 'updatedAt'
+            ]) ||
+            // Action 3: Reschedule date or order
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'scheduledDate', 'orderIndex', 'updatedAt'
+            ]) ||
+            // Action 4: Edit notes, summary, or details
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'paper', 'unit', 'title', 'subtopics', 'weightage', 'difficulty',
+              'estimatedMinutes', 'summary', 'keyPoints', 'notes', 'sourceLabel', 'updatedAt'
+            ])
+          );
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(topicId);
+      }
+
+      // Collection 3: /users/{userId}/materials/{materialId}
+      match /materials/{materialId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(materialId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(materialId)
+          && isValidStudyMaterial(incoming(), userId)
+          && incoming().createdAt == request.time
+          && parentProfileExists(userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(materialId);
+      }
+
+      // Collection 4: /users/{userId}/messages/{messageId}
+      match /messages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(messageId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(messageId)
+          && isValidChatMessage(incoming(), userId)
+          && incoming().createdAt == request.time
+          && parentProfileExists(userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(messageId);
+      }
+
+      // Collection 5: /users/{userId}/quizzes/{quizId}
+      match /quizzes/{quizId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(quizId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(quizId)
+          && isValidPracticeQuiz(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentProfileExists(userId);
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(quizId)
+          && isValidPracticeQuiz(incoming(), userId)
+          && existing().status != 'completed'
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && parentProfileExists(userId)
+          && (
+            // Action 1: Save answer progress or submit quiz
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'questions', 'score', 'status', 'updatedAt'
+            ])
+          );
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(quizId);
+      }
+    }
+  }
+}
