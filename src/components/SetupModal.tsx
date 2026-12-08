@@ -22,6 +22,7 @@ interface SetupModalProps {
     reminderEnabled?: boolean;
     reminderTime?: string;
   }) => Promise<void>;
+  userEmail?: string;
   onSignOut?: () => void;
 }
 
@@ -30,6 +31,7 @@ export const SetupModal: React.FC<SetupModalProps> = ({
   onClose,
   onSaveSetup,
   onUpdatePrefs,
+  userEmail,
   onSignOut,
 }) => {
   const lang: Language = profile.language;
@@ -135,6 +137,30 @@ export const SetupModal: React.FC<SetupModalProps> = ({
         </div>
 
         <form onSubmit={handleSave} className="p-5 space-y-5">
+          {/* Active Signed-In Account Summary */}
+          {userEmail && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-3.5 py-2.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                  {profile.displayName}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {userEmail}
+                </p>
+              </div>
+              {onSignOut && (
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'signOut')}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Install App on Phone (auto-hides when already installed) */}
           <PWAInstallButton lang={lang} variant="card" />
 

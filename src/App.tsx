@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   BookOpen,
   CalendarDays,
@@ -10,6 +11,7 @@ import {
   X,
   Loader2,
 } from 'lucide-react';
+import { auth } from './firebase';
 import type {
   ChatMessage,
   ImportResult,
@@ -45,7 +47,7 @@ import {
   updateProfileSchedule,
   updateProfileStreak,
   updateTopicContent,
-} from './services/localStore';
+} from './services/firestoreService';
 import {
   addDays,
   buildStudyCalendar,
@@ -58,6 +60,7 @@ import {
 import { t } from './utils/i18n';
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, safeFetchJson } from './utils/api';
 import { UGC_NET_PAPER1_SAMPLE_TOPICS } from './utils/ugcNetSamples';
+import { AuthGate } from './components/AuthGate';
 import { TodayView } from './components/TodayView';
 import { SyllabusView } from './components/SyllabusView';
 import { CalendarView } from './components/CalendarView';
@@ -68,9 +71,11 @@ import { TopicLessonModal } from './components/TopicLessonModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
-const LOCAL_USER_ID = 'local_tester';
-
 export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [verifiedTick, setVerifiedTick] = useState(0);
+
   const [profile, setProfile] = useState<StudyProfile | null>(null);
   const [topics, setTopics] = useState<SyllabusTopic[]>([]);
   const [materials, setMaterials] = useState<StudyMaterial[]>([]);
@@ -107,19 +112,55 @@ export default function App() {
     document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [theme]);
 
-  // Load workspace directly from local browser storage (no login required for testing)
+  // Subscribe to Firebase Authentication state
   useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+      setUser(firebaseUser);
+      setAuthReady(true);
+      if (!firebaseUser) {
+        setProfile(null);
+        setTopics([]);
+        setMaterials([]);
+        setMessages([]);
+        setQuizzes([]);
+        setLoadingData(false);
+        setSetupOpen(false);
+        setTeachingTopicId(null);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  const handleVerifiedRefresh = useCallback(async () => {
+    if (!auth.currentUser) return;
+    await auth.currentUser.reload();
+    await auth.currentUser.getIdToken(true);
+    setUser(auth.currentUser);
+    setVerifiedTick((prev) => prev + 1);
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    setSetupOpen(false);
+    await signOut(auth);
+  }, []);
+
+  // Load authenticated user's private workspace from Firestore
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified) return;
+
     let cancelled = false;
     setLoadingData(true);
 
     (async () => {
       try {
-        const prof = await ensureUserProfile(LOCAL_USER_ID, 'UGC NET Aspirant');
+        const fallbackName =
+          user.displayName || user.email?.split('@')[0] || 'UGC NET Aspirant';
+        const prof = await ensureUserProfile(user.uid, fallbackName);
         const [loadedTopics, loadedMaterials, loadedMessages, loadedQuizzes] = await Promise.all([
-          fetchAllTopics(LOCAL_USER_ID),
-          fetchStudyMaterials(LOCAL_USER_ID),
-          fetchChatMessages(LOCAL_USER_ID),
-          fetchPracticeQuizzes(LOCAL_USER_ID),
+          fetchAllTopics(user.uid),
+          fetchStudyMaterials(user.uid),
+          fetchChatMessages(user.uid),
+          fetchPracticeQuizzes(user.uid),
         ]);
         if (cancelled) return;
         setProfile(prof);
@@ -129,7 +170,7 @@ export default function App() {
         setQuizzes(loadedQuizzes);
       } catch (err: any) {
         if (!cancelled) {
-          showToast(err?.message || 'Failed to load study data.', 'error');
+          showToast(err?.message || 'Failed to load your study data.', 'error');
         }
       } finally {
         if (!cancelled) setLoadingData(false);
@@ -139,7 +180,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [showToast]);
+  }, [authReady, user?.uid, user?.emailVerified, verifiedTick, showToast]);
 
   // Daily study reminder watcher
   useEffect(() => {
@@ -196,9 +237,10 @@ export default function App() {
     return evaluateCoverage(topics, profile);
   }, [profile, topics]);
 
-  // Rebalance all pending topics across remaining study days & persist locally
+  // Rebalance all pending topics across remaining study days & persist to Firestore
   const rebalanceTopics = useCallback(
     async (currentProfile: StudyProfile, currentTopics: SyllabusTopic[]) => {
+      if (!user) return currentTopics;
       const { updatedTopics, changedTopicIds } = schedulePendingTopics(
         currentTopics,
         currentProfile
@@ -211,14 +253,13 @@ export default function App() {
             id: tp.id,
             scheduledDate: tp.scheduledDate,
             orderIndex: tp.orderIndex,
-            estimatedMinutes: tp.estimatedMinutes,
           }));
-        await rescheduleTopicsBatch(LOCAL_USER_ID, batchUpdates);
+        await rescheduleTopicsBatch(user.uid, batchUpdates);
       }
       setTopics(updatedTopics);
       return updatedTopics;
     },
-    []
+    [user]
   );
 
   // Add newly parsed topics without losing existing progress & schedule across remaining days
@@ -229,7 +270,7 @@ export default function App() {
       activeProfile: StudyProfile,
       currentTopics: SyllabusTopic[]
     ): Promise<SyllabusTopic[]> => {
-      if (drafts.length === 0) return currentTopics;
+      if (!user || drafts.length === 0) return currentTopics;
 
       // Avoid exact title duplicates
       const existingLower = new Set(currentTopics.map((tp) => tp.title.trim().toLowerCase()));
@@ -240,7 +281,7 @@ export default function App() {
 
       const baseOrder = currentTopics.length;
       const toCreate: Omit<SyllabusTopic, 'id'>[] = uniqueDrafts.map((d, i) => ({
-        userId: LOCAL_USER_ID,
+        userId: user.uid,
         paper: d.paper,
         unit: d.unit,
         title: d.title,
@@ -259,16 +300,16 @@ export default function App() {
         orderIndex: baseOrder + i,
       }));
 
-      const created = await createTopicsBatch(LOCAL_USER_ID, toCreate);
+      const created = await createTopicsBatch(user.uid, toCreate);
       const merged = [...currentTopics, ...created];
       return await rebalanceTopics(activeProfile, merged);
     },
-    [rebalanceTopics]
+    [user, rebalanceTopics]
   );
 
   // Import syllabus / study material via backend AI parser and map to daily tasks
   const handleImportMaterial = async (text: string, file: File | null): Promise<ImportResult> => {
-    if (!profile) {
+    if (!user || !profile) {
       throw new Error('Study profile is still loading.');
     }
     if (file && file.size > MAX_UPLOAD_BYTES) {
@@ -300,7 +341,7 @@ export default function App() {
         profile.examPatternSummary && !profile.examPatternSummary.includes(data.detectedExamPattern)
           ? `${profile.examPatternSummary}\n${data.detectedExamPattern}`.slice(0, 3900)
           : data.detectedExamPattern.slice(0, 3900);
-      await updateProfileSchedule(LOCAL_USER_ID, { examPatternSummary: mergedPattern });
+      await updateProfileSchedule(user.uid, { examPatternSummary: mergedPattern });
       nextProfile = { ...profile, examPatternSummary: mergedPattern };
       setProfile(nextProfile);
     }
@@ -320,7 +361,7 @@ export default function App() {
     ).length;
 
     const fileName = file ? file.name : text.trim().slice(0, 60) || 'Pasted Syllabus';
-    const mat = await createStudyMaterial(LOCAL_USER_ID, {
+    const mat = await createStudyMaterial(user.uid, {
       title: fileName,
       fileType: data.fileType || 'text',
       contentExcerpt: data.materialExcerpt || text.slice(0, 8000),
@@ -353,17 +394,17 @@ export default function App() {
 
   // Upload a file directly inside Chat Assistant, understand it, and post today's generated tasks in chat
   const handleUploadFileInChat = async (file: File, extraNote: string) => {
-    if (!profile) return;
+    if (!user || !profile) return;
     const userMsgText = extraNote.trim()
       ? `${lang === 'hi' ? 'फ़ाइल अपलोड की गई' : 'Uploaded file'}: ${file.name}\n${extraNote.trim()}`
       : `${lang === 'hi' ? 'फ़ाइल अपलोड की गई' : 'Uploaded file'}: ${file.name}`;
 
-    const savedUserMsg = await createChatMessage(LOCAL_USER_ID, 'user', userMsgText, '');
+    const savedUserMsg = await createChatMessage(user.uid, 'user', userMsgText, '');
     setMessages((prev) => [...prev, savedUserMsg]);
 
     const result = await handleImportMaterial(extraNote, file);
     const todayKey = getTodayDateKey();
-    const latestTopics = await fetchAllTopics(LOCAL_USER_ID);
+    const latestTopics = await fetchAllTopics(user.uid);
     const todaysList = latestTopics
       .filter((tp) => tp.scheduledDate === todayKey)
       .slice(0, 6);
@@ -385,13 +426,13 @@ export default function App() {
         ? `${result.fileName} से +${result.addedCount} कार्य जोड़े गए`
         : `Added +${result.addedCount} daily task(s) from ${result.fileName}`;
 
-    const savedAiMsg = await createChatMessage(LOCAL_USER_ID, 'assistant', assistantReply, actionSummary);
+    const savedAiMsg = await createChatMessage(user.uid, 'assistant', assistantReply, actionSummary);
     setMessages((prev) => [...prev, savedAiMsg]);
   };
 
   // Load standard NTA UGC NET Paper 1 Syllabus
   const handleLoadSamplePaper1 = async () => {
-    if (!profile) return;
+    if (!user || !profile) return;
     const beforeCount = topics.length;
     const updated = await appendDraftTopics(
       UGC_NET_PAPER1_SAMPLE_TOPICS,
@@ -401,7 +442,7 @@ export default function App() {
     );
     const added = updated.length - beforeCount;
     if (added > 0) {
-      const mat = await createStudyMaterial(LOCAL_USER_ID, {
+      const mat = await createStudyMaterial(user.uid, {
         title: 'NTA UGC NET Paper 1 (All 10 Units)',
         fileType: 'text',
         contentExcerpt:
@@ -425,7 +466,7 @@ export default function App() {
 
   // Toggle topic completion & maintain daily study streak
   const handleToggleComplete = async (topic: SyllabusTopic) => {
-    if (!profile) return;
+    if (!user || !profile) return;
     const nextDone = !topic.completed;
     const todayKey = getTodayDateKey();
 
@@ -436,7 +477,7 @@ export default function App() {
           : tp
       )
     );
-    await toggleTopicCompletion(LOCAL_USER_ID, topic.id, nextDone);
+    await toggleTopicCompletion(user.uid, topic.id, nextDone);
 
     if (nextDone && profile.lastStudyDate !== todayKey) {
       const yesterday = addDays(todayKey, -1);
@@ -445,26 +486,28 @@ export default function App() {
       setProfile((prev) =>
         prev ? { ...prev, streakCount: nextStreak, lastStudyDate: todayKey } : prev
       );
-      await updateProfileStreak(LOCAL_USER_ID, nextStreak, todayKey);
+      await updateProfileStreak(user.uid, nextStreak, todayKey);
     }
   };
 
   const handleToggleRevision = async (topic: SyllabusTopic) => {
+    if (!user) return;
     const nextRev = !topic.needsRevision;
     setTopics((prev) =>
       prev.map((tp) => (tp.id === topic.id ? { ...tp, needsRevision: nextRev } : tp))
     );
-    await toggleTopicNeedsRevision(LOCAL_USER_ID, topic.id, nextRev);
+    await toggleTopicNeedsRevision(user.uid, topic.id, nextRev);
   };
 
   const handleSaveNotes = async (topicId: string, notes: string) => {
+    if (!user) return;
     setTopics((prev) => prev.map((tp) => (tp.id === topicId ? { ...tp, notes } : tp)));
-    await updateTopicContent(LOCAL_USER_ID, topicId, { notes });
+    await updateTopicContent(user.uid, topicId, { notes });
     showToast(lang === 'hi' ? 'नोट्स सहेजे गए।' : 'Notes saved.');
   };
 
   const handleEnrichTopic = async (topic: SyllabusTopic) => {
-    if (!profile) return;
+    if (!user || !profile) return;
     let data: any;
     try {
       data = await safeFetchJson(
@@ -491,17 +534,18 @@ export default function App() {
       notes: data.notes || topic.notes,
     };
     setTopics((prev) => prev.map((tp) => (tp.id === topic.id ? { ...tp, ...updates } : tp)));
-    await updateTopicContent(LOCAL_USER_ID, topic.id, updates);
+    await updateTopicContent(user.uid, topic.id, updates);
     showToast(lang === 'hi' ? 'विस्तृत नोट्स अपडेट किए गए।' : 'Study notes & key points generated.');
   };
 
   const handleDeleteTopic = async (topicId: string) => {
+    if (!user) return;
     setTopics((prev) => prev.filter((tp) => tp.id !== topicId));
-    await deleteTopicDoc(LOCAL_USER_ID, topicId);
+    await deleteTopicDoc(user.uid, topicId);
   };
 
   const handleRedistribute = async () => {
-    if (!profile) return;
+    if (!user || !profile) return;
     setRedistributing(true);
     try {
       await rebalanceTopics(profile, topics);
@@ -524,8 +568,8 @@ export default function App() {
     revisionDays: number;
     examPatternSummary: string;
   }) => {
-    if (!profile) return;
-    await updateProfileSchedule(LOCAL_USER_ID, updates);
+    if (!user || !profile) return;
+    await updateProfileSchedule(user.uid, updates);
     const nextProfile: StudyProfile = { ...profile, ...updates };
     setProfile(nextProfile);
     if (topics.length > 0) {
@@ -544,15 +588,16 @@ export default function App() {
     reminderEnabled?: boolean;
     reminderTime?: string;
   }) => {
-    if (!profile) return;
+    if (!user || !profile) return;
     setProfile((prev) => (prev ? { ...prev, ...updates } : prev));
-    await updateProfilePreferences(LOCAL_USER_ID, updates);
+    await updateProfilePreferences(user.uid, updates);
   };
 
   const handleLogFocusMetrics = useCallback(
     async (deltaFocusMinutes: number, deltaDistractions: number, deltaSessions = 0) => {
+      if (!user) return;
       const updated = await logFocusMetrics(
-        LOCAL_USER_ID,
+        user.uid,
         getTodayDateKey(),
         deltaFocusMinutes,
         deltaDistractions,
@@ -567,12 +612,12 @@ export default function App() {
         );
       }
     },
-    [lang, showToast]
+    [user, lang, showToast]
   );
 
   // Generate UGC NET Daily MCQ or Weekly Mock Test
   const handleGenerateQuiz = async (quizType: 'daily' | 'weekly_mock'): Promise<PracticeQuiz> => {
-    if (!profile) throw new Error('Study profile is still loading.');
+    if (!user || !profile) throw new Error('Study profile is still loading.');
     const todayKey = getTodayDateKey();
 
     let targetTopics: SyllabusTopic[] = [];
@@ -602,7 +647,7 @@ export default function App() {
       'Failed to generate UGC NET practice questions.'
     );
 
-    const created = await createPracticeQuiz(LOCAL_USER_ID, {
+    const created = await createPracticeQuiz(user.uid, {
       title: data.title,
       quizType,
       dateKey: todayKey,
@@ -621,7 +666,8 @@ export default function App() {
     questions: PracticeQuiz['questions'],
     score: number
   ) => {
-    await submitPracticeQuiz(LOCAL_USER_ID, quizId, questions, score);
+    if (!user) return;
+    await submitPracticeQuiz(user.uid, quizId, questions, score);
     setQuizzes((prev) =>
       prev.map((q) => (q.id === quizId ? { ...q, questions, score, status: 'completed' } : q))
     );
@@ -629,9 +675,9 @@ export default function App() {
 
   // Context-Aware AI Chat Assistant (with live plan/pattern/syllabus/note mutations!)
   const handleSendChatMessage = async (text: string) => {
-    if (!profile) return;
+    if (!user || !profile) return;
 
-    const savedUserMsg = await createChatMessage(LOCAL_USER_ID, 'user', text, '');
+    const savedUserMsg = await createChatMessage(user.uid, 'user', text, '');
     const nextHistory = [...messages, savedUserMsg];
     setMessages(nextHistory);
 
@@ -658,7 +704,7 @@ export default function App() {
 
     // 1. Update Exam Pattern memory if shared in chat
     if (data.updatedExamPattern && data.updatedExamPattern.trim()) {
-      await updateProfileSchedule(LOCAL_USER_ID, { examPatternSummary: data.updatedExamPattern.trim() });
+      await updateProfileSchedule(user.uid, { examPatternSummary: data.updatedExamPattern.trim() });
       nextProfile = { ...nextProfile, examPatternSummary: data.updatedExamPattern.trim() };
       setProfile(nextProfile);
       actionsPerformed.push(lang === 'hi' ? 'परीक्षा पैटर्न अपडेट किया गया' : 'Exam pattern saved');
@@ -689,7 +735,7 @@ export default function App() {
         needsRebalance = true;
       }
       if (Object.keys(schedPatch).length > 0) {
-        await updateProfileSchedule(LOCAL_USER_ID, schedPatch);
+        await updateProfileSchedule(user.uid, schedPatch);
         nextProfile = { ...nextProfile, ...schedPatch };
         setProfile(nextProfile);
         actionsPerformed.push(lang === 'hi' ? 'शेड्यूल सेटिंग अपडेट की गई' : 'Schedule updated');
@@ -707,7 +753,7 @@ export default function App() {
       );
       const added = nextTopics.length - before;
       if (added > 0) {
-        const mat = await createStudyMaterial(LOCAL_USER_ID, {
+        const mat = await createStudyMaterial(user.uid, {
           title: `Chat Material (${getTodayDateKey()})`,
           fileType: 'chat',
           contentExcerpt: text.slice(0, 8000),
@@ -729,7 +775,7 @@ export default function App() {
         );
         if (target && upd.extraNotes) {
           const mergedNotes = [target.notes, upd.extraNotes].filter(Boolean).join('\n\n').slice(0, 7900);
-          await updateTopicContent(LOCAL_USER_ID, target.id, { notes: mergedNotes });
+          await updateTopicContent(user.uid, target.id, { notes: mergedNotes });
           nextTopics = nextTopics.map((tp) =>
             tp.id === target.id ? { ...tp, notes: mergedNotes } : tp
           );
@@ -748,7 +794,7 @@ export default function App() {
       data.actionSummary?.trim() || actionsPerformed.join(' · ');
 
     const savedAiMsg = await createChatMessage(
-      LOCAL_USER_ID,
+      user.uid,
       'assistant',
       data.reply,
       actionSummary
@@ -768,12 +814,12 @@ export default function App() {
   // Open Interactive Guided Classroom grounded in uploaded/given material for a topic
   const handleTeachTopic = useCallback(
     async (topic: SyllabusTopic, forceRegenerate = false) => {
-      if (!profile) return;
+      if (!user || !profile) return;
       setTeachingTopicId(topic.id);
       setLessonError('');
 
       if (!forceRegenerate) {
-        const cached = getCachedTopicLesson(topic.id, profile.language);
+        const cached = getCachedTopicLesson(topic.id, profile.language, user.uid);
         if (cached) {
           setActiveLesson(cached);
           setLessonLoading(false);
@@ -798,7 +844,7 @@ export default function App() {
           },
           'Could not prepare the guided lesson right now.'
         );
-        saveCachedTopicLesson(lesson);
+        saveCachedTopicLesson(lesson, user.uid);
         setActiveLesson(lesson);
       } catch (err: any) {
         setLessonError(err?.message || 'Could not prepare the guided lesson right now.');
@@ -806,7 +852,7 @@ export default function App() {
         setLessonLoading(false);
       }
     },
-    [profile, materials]
+    [user, profile, materials]
   );
 
   const teachingTopic = useMemo(
@@ -848,6 +894,24 @@ export default function App() {
     { id: 'practice', label: t(lang, 'navPractice'), icon: ClipboardCheck },
     { id: 'chat', label: t(lang, 'navChat'), icon: MessageSquare },
   ];
+
+  // Auth Readiness Gate
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400">
+        <Loader2 className="w-7 h-7 animate-spin text-indigo-600 dark:text-indigo-400" />
+        <p className="text-sm">Checking your account...</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthGate />;
+  }
+
+  if (!user.emailVerified) {
+    return <AuthGate unverifiedUser={user} onVerifiedRefresh={handleVerifiedRefresh} />;
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-20 md:pb-10">
@@ -1064,9 +1128,11 @@ export default function App() {
       {setupOpen && profile && (
         <SetupModal
           profile={profile}
+          userEmail={user.email || ''}
           onClose={() => setSetupOpen(false)}
           onSaveSetup={handleSaveSetup}
           onUpdatePrefs={handleUpdatePrefs}
+          onSignOut={handleSignOut}
         />
       )}
 

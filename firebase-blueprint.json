@@ -20,6 +20,9 @@
         "reminderTime": { "type": "string", "maxLength": 10, "pattern": "^\\d{2}:\\d{2}$" },
         "streakCount": { "type": "number" },
         "lastStudyDate": { "type": "string", "maxLength": 20 },
+        "focusSessionDurationTotal": { "type": "number" },
+        "distractionCountTotal": { "type": "number" },
+        "focusDailyLogs": { "type": "object", "description": "Map of YYYY-MM-DD date keys to daily focusMinutes, distractionCount, and sessionsCount (max 90 entries)" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

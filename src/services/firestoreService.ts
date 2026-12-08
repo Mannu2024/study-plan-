@@ -15,10 +15,12 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   ChatMessage,
+  FocusDailyLog,
   PracticeQuiz,
   StudyMaterial,
   StudyProfile,
   SyllabusTopic,
+  TopicLesson,
 } from '../types';
 import { addDays, computeAutoRevisionDays, getTodayDateKey } from '../utils/scheduler';
 import { DEFAULT_UGC_NET_PATTERN } from '../utils/ugcNetSamples';
@@ -77,11 +79,18 @@ export async function ensureUserProfile(
     const ref = doc(db, 'users', userId);
     const snap = await getDoc(ref);
     if (snap.exists()) {
-      const data = snap.data() as StudyProfile;
+      const data = snap.data() as Partial<StudyProfile>;
+      const defaults = createDefaultProfile(userId, displayName);
       return {
-        ...createDefaultProfile(userId, displayName),
+        ...defaults,
         ...data,
         userId,
+        focusSessionDurationTotal: Number(data.focusSessionDurationTotal) || 0,
+        distractionCountTotal: Number(data.distractionCountTotal) || 0,
+        focusDailyLogs:
+          data.focusDailyLogs && typeof data.focusDailyLogs === 'object'
+            ? data.focusDailyLogs
+            : {},
       };
     }
 
@@ -158,6 +167,69 @@ export async function updateProfileStreak(
       lastStudyDate: clampString(lastStudyDate, 20),
       updatedAt: serverTimestamp(),
     });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function logFocusMetrics(
+  userId: string,
+  dateKey: string,
+  deltaFocusMinutes: number,
+  deltaDistractions: number,
+  deltaSessions = 0
+): Promise<StudyProfile> {
+  const path = `users/${userId}`;
+  try {
+    const safeMinutes = Math.min(1440, Math.max(0, Math.round(deltaFocusMinutes)));
+    const safeDistractions = Math.min(200, Math.max(0, Math.round(deltaDistractions)));
+    const safeSessions = Math.min(50, Math.max(0, Math.round(deltaSessions)));
+
+    const current = await ensureUserProfile(userId, 'UGC NET Aspirant');
+    const prevLogs: Record<string, FocusDailyLog> = { ...(current.focusDailyLogs || {}) };
+    const existingDay = prevLogs[dateKey] || {
+      date: dateKey,
+      focusMinutes: 0,
+      distractionCount: 0,
+      sessionsCount: 0,
+    };
+
+    prevLogs[dateKey] = {
+      date: dateKey,
+      focusMinutes: Math.min(1440, existingDay.focusMinutes + safeMinutes),
+      distractionCount: Math.min(500, existingDay.distractionCount + safeDistractions),
+      sessionsCount: Math.min(100, existingDay.sessionsCount + safeSessions),
+    };
+
+    // Keep at most the most recent 60 days so focusDailyLogs stays compact (< 90 rule cap)
+    const sortedKeys = Object.keys(prevLogs).sort().slice(-60);
+    const trimmedLogs: Record<string, FocusDailyLog> = {};
+    for (const k of sortedKeys) {
+      trimmedLogs[k] = prevLogs[k];
+    }
+
+    const nextTotalFocus = Math.min(
+      1000000,
+      (Number(current.focusSessionDurationTotal) || 0) + safeMinutes
+    );
+    const nextTotalDistractions = Math.min(
+      1000000,
+      (Number(current.distractionCountTotal) || 0) + safeDistractions
+    );
+
+    await updateDoc(doc(db, 'users', userId), {
+      focusSessionDurationTotal: nextTotalFocus,
+      distractionCountTotal: nextTotalDistractions,
+      focusDailyLogs: trimmedLogs,
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      ...current,
+      focusSessionDurationTotal: nextTotalFocus,
+      distractionCountTotal: nextTotalDistractions,
+      focusDailyLogs: trimmedLogs,
+    };
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -476,5 +548,39 @@ export async function submitPracticeQuiz(
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+// Per-user cached guided topic lessons in device localStorage (avoids unnecessary Firestore reads/writes)
+function readLessonsCache(userId: string): Record<string, TopicLesson> {
+  try {
+    const raw = localStorage.getItem(`ugcnet_lessons_v1_${userId}`);
+    if (!raw) return {};
+    return JSON.parse(raw) as Record<string, TopicLesson>;
+  } catch {
+    return {};
+  }
+}
+
+export function getCachedTopicLesson(
+  topicId: string,
+  language: 'en' | 'hi',
+  userId = 'default'
+): TopicLesson | null {
+  const cache = readLessonsCache(userId);
+  return cache[`${topicId}_${language}`] || null;
+}
+
+export function saveCachedTopicLesson(lesson: TopicLesson, userId = 'default'): void {
+  try {
+    const cache = readLessonsCache(userId);
+    cache[`${lesson.topicId}_${lesson.language}`] = lesson;
+    const keys = Object.keys(cache);
+    if (keys.length > 40) {
+      delete cache[keys[0]];
+    }
+    localStorage.setItem(`ugcnet_lessons_v1_${userId}`, JSON.stringify(cache));
+  } catch {
+    // Ignore storage quota errors
   }
 }

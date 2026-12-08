@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import http from 'http';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -920,10 +921,45 @@ async function startServer() {
   const PORT = Number.isFinite(cliPort) && cliPort > 0 ? cliPort : Number(process.env.PORT) || 3000;
   const isProd = process.env.NODE_ENV === 'production';
 
+  const httpServer = http.createServer(app);
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      plugins: hmrDisabled
+        ? [
+            {
+              name: 'disable-hmr-websocket-when-disabled',
+              enforce: 'post',
+              transform(code, id) {
+                if (id.includes('vite/dist/client/client.mjs')) {
+                  return {
+                    code: code
+                      .replace(
+                        'await wsTransport.connect(handlers);',
+                        'return; /* HMR disabled via DISABLE_HMR */'
+                      )
+                      .replace(
+                        'await wsTransport.disconnect();',
+                        'return; /* HMR disabled via DISABLE_HMR */'
+                      )
+                      .replace(
+                        'wsTransport.send(data);',
+                        'return; /* HMR disabled via DISABLE_HMR */'
+                      ),
+                    map: null,
+                  };
+                }
+                return null;
+              },
+            },
+          ]
+        : [],
+      server: {
+        middlewareMode: true,
+        hmr: hmrDisabled ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -935,7 +971,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`UGC NET Smart Study Planner running on http://0.0.0.0:${PORT}`);
   });
 }

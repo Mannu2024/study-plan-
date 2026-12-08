@@ -69,7 +69,8 @@ service cloud.firestore {
           'userId', 'displayName', 'examName', 'examDate', 'startDate',
           'dailyHours', 'offDays', 'revisionDays', 'examPatternSummary',
           'language', 'theme', 'reminderEnabled', 'reminderTime',
-          'streakCount', 'lastStudyDate', 'createdAt', 'updatedAt'
+          'streakCount', 'lastStudyDate', 'focusSessionDurationTotal',
+          'distractionCountTotal', 'focusDailyLogs', 'createdAt', 'updatedAt'
         ])
         && data.userId == request.auth.uid
         && data.userId == userId
@@ -88,6 +89,9 @@ service cloud.firestore {
         && data.reminderTime is string && data.reminderTime.size() <= 10 && data.reminderTime.matches('^\\d{2}:\\d{2}$')
         && data.streakCount is number && data.streakCount >= 0 && data.streakCount <= 3650
         && data.lastStudyDate is string && data.lastStudyDate.size() <= 20
+        && (!('focusSessionDurationTotal' in data) || (data.focusSessionDurationTotal is number && data.focusSessionDurationTotal >= 0 && data.focusSessionDurationTotal <= 1000000))
+        && (!('distractionCountTotal' in data) || (data.distractionCountTotal is number && data.distractionCountTotal >= 0 && data.distractionCountTotal <= 1000000))
+        && (!('focusDailyLogs' in data) || (data.focusDailyLogs is map && data.focusDailyLogs.size() <= 90))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -216,6 +220,10 @@ service cloud.firestore {
           // Action 4: Update study streak
           incoming().diff(existing()).affectedKeys().hasOnly([
             'streakCount', 'lastStudyDate', 'updatedAt'
+          ]) ||
+          // Action 5: Log focus sessions duration and distraction count
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'focusSessionDurationTotal', 'distractionCountTotal', 'focusDailyLogs', 'updatedAt'
           ])
         );
       allow delete: if isOwner(userId) && isValidId(userId);
