@@ -11,7 +11,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PRIMARY_MODEL = 'gemini-4-hydrogen';
-const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -36,7 +36,73 @@ function parseJsonModelText(raw: string | undefined): any {
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
-  return JSON.parse(cleaned || '{}');
+
+  if (!cleaned) return {};
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    // Try extracting the outermost JSON object if wrapped in stray text
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      try {
+        return JSON.parse(cleaned.slice(start, end + 1));
+      } catch {
+        // Fall through to truncated-topics salvage below
+      }
+    }
+
+    // Salvage complete topic objects if a large response was truncated mid-array
+    const topicsMatch = cleaned.match(/"topics"\s*:\s*\[([\s\S]*)/);
+    if (topicsMatch) {
+      const arrText = topicsMatch[1];
+      const salvagedTopics: any[] = [];
+      let depth = 0;
+      let inStr = false;
+      let esc = false;
+      let objStart = -1;
+      for (let i = 0; i < arrText.length; i++) {
+        const ch = arrText[i];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (ch === '\\') esc = true;
+          else if (ch === '"') inStr = false;
+          continue;
+        }
+        if (ch === '"') {
+          inStr = true;
+          continue;
+        }
+        if (ch === '{') {
+          if (depth === 0) objStart = i;
+          depth++;
+        } else if (ch === '}') {
+          depth--;
+          if (depth === 0 && objStart !== -1) {
+            try {
+              const obj = JSON.parse(arrText.slice(objStart, i + 1));
+              if (obj && typeof obj.title === 'string' && obj.title.trim()) {
+                salvagedTopics.push(obj);
+              }
+            } catch {
+              // skip malformed item
+            }
+            objStart = -1;
+          }
+        }
+      }
+      if (salvagedTopics.length > 0) {
+        return {
+          understandingSummary: `Extracted ${salvagedTopics.length} study topic(s) from your uploaded material.`,
+          detectedExamPattern: '',
+          materialExcerpt: '',
+          topics: salvagedTopics,
+        };
+      }
+    }
+
+    throw new Error('The AI response was incomplete while reading this file. Please try uploading again or splitting very large notes into smaller sections.');
+  }
 }
 
 async function generateWithFallback(
@@ -51,13 +117,14 @@ async function generateWithFallback(
 
   for (let mIdx = 0; mIdx < modelsToTry.length; mIdx++) {
     const model = modelsToTry[mIdx];
-    const maxAttempts = mIdx === 0 ? 3 : 2;
+    // Fail over quickly from PRIMARY_MODEL on 503 spikes so uploads stay fast
+    const maxAttempts = mIdx === 0 ? 1 : 2;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         const config = { ...(params.config || {}) };
         if (model === FALLBACK_MODEL) {
-          // gemini-3.1-flash-lite works best with default/minimal thinking
+          // gemini-3.5-flash-lite works best with default/minimal thinking
           delete config.thinkingConfig;
         }
         return await ai.models.generateContent({
@@ -71,12 +138,12 @@ async function generateWithFallback(
         if (
           msg.includes('API_KEY_INVALID') ||
           msg.includes('PERMISSION_DENIED') ||
-          (msg.includes('400') && !msg.includes('503'))
+          (msg.includes('400') && !msg.includes('503') && !msg.includes('UNAVAILABLE'))
         ) {
           throw err;
         }
         if (attempt < maxAttempts - 1) {
-          const delayMs = 900 * (attempt + 1) + Math.floor(Math.random() * 400);
+          const delayMs = 700 * (attempt + 1) + Math.floor(Math.random() * 300);
           await new Promise((r) => setTimeout(r, delayMs));
         }
       }
@@ -175,12 +242,30 @@ app.post('/api/syllabus/parse', upload.single('file'), async (req, res) => {
     if (file) {
       sourceLabel = `Uploaded: ${file.originalname}`.slice(0, 155);
       const ext = path.extname(file.originalname).toLowerCase();
-      const mime = file.mimetype || '';
+      const mime = (file.mimetype || '').toLowerCase();
+
+      if (ext === '.doc') {
+        return res.status(400).json({
+          error: 'Legacy .doc files are not supported directly. Please save/export your notes as .docx or .pdf and upload again.',
+        });
+      }
 
       if (ext === '.docx' || mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
         fileType = 'docx';
-        const result = await mammoth.extractRawText({ buffer: file.buffer });
-        const docxText = (result.value || '').trim();
+        let docxText = '';
+        try {
+          const result = await mammoth.extractRawText({ buffer: file.buffer });
+          docxText = (result.value || '').trim();
+        } catch {
+          return res.status(400).json({
+            error: 'Could not read this DOCX file (it may be password-protected or corrupted). Please re-save it as PDF or TXT and try again.',
+          });
+        }
+        if (!docxText && !rawText) {
+          return res.status(400).json({
+            error: 'No readable text was found in this DOCX file. If it contains scanned images, please save it as a PDF or upload screenshots.',
+          });
+        }
         extractedTextForLog = [rawText, docxText].filter(Boolean).join('\n\n');
         parts.push({ text: `Extracted DOCX content (${file.originalname}):\n${docxText.slice(0, 60000)}` });
       } else if (
@@ -190,10 +275,20 @@ app.post('/api/syllabus/parse', upload.single('file'), async (req, res) => {
       ) {
         fileType = 'text';
         const txtContent = file.buffer.toString('utf-8').trim();
+        if (!txtContent && !rawText) {
+          return res.status(400).json({
+            error: 'The uploaded text file is empty. Please upload a file containing your syllabus or study notes.',
+          });
+        }
         extractedTextForLog = [rawText, txtContent].filter(Boolean).join('\n\n');
         parts.push({ text: `Uploaded text file (${file.originalname}):\n${txtContent.slice(0, 60000)}` });
       } else if (ext === '.pdf' || mime === 'application/pdf') {
         fileType = 'pdf';
+        if (file.buffer.length > 18 * 1024 * 1024) {
+          return res.status(400).json({
+            error: 'This PDF is larger than 18 MB. Please compress it or split it into smaller chapters before uploading.',
+          });
+        }
         parts.push({
           inlineData: {
             mimeType: 'application/pdf',
@@ -203,7 +298,10 @@ app.post('/api/syllabus/parse', upload.single('file'), async (req, res) => {
         if (!extractedTextForLog) {
           extractedTextForLog = `PDF document: ${file.originalname}`;
         }
-      } else if (mime.startsWith('image/') || ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)) {
+      } else if (
+        mime.startsWith('image/') ||
+        ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.heic', '.heif'].includes(ext)
+      ) {
         fileType = 'image';
         const safeMime = mime.startsWith('image/')
           ? mime
@@ -213,6 +311,8 @@ app.post('/api/syllabus/parse', upload.single('file'), async (req, res) => {
           ? 'image/webp'
           : ext === '.gif'
           ? 'image/gif'
+          : ext === '.heic' || ext === '.heif'
+          ? 'image/heic'
           : 'image/jpeg';
         parts.push({
           inlineData: {
@@ -243,20 +343,20 @@ app.post('/api/syllabus/parse', upload.single('file'), async (req, res) => {
       text: `You are an expert UGC NET academic planner and teacher. Carefully analyze ALL provided syllabus, notes, or study material above.
 CRITICAL RULES:
 1. Extract 100% of every unit, topic, and subtopic mentioned. DO NOT omit or skip any unit or topic from the input.
-2. Group subtopics logically under studyable topics (each 30–120 minutes) so the student can study and check them off daily without being overwhelmed. Aim for thorough coverage (typically 8–45 topics depending on material size).
+2. Group subtopics logically into 6 to 28 studyable topics (each 30–120 minutes) so the student can study and check them off daily without being overwhelmed.
 3. Avoid duplicating topics already present in this existing list: ${JSON.stringify(existingTitles.slice(0, 120))}. If the material contains extra study notes for an existing topic, include or extract the new details clearly.
 4. Assign realistic, differentiated UGC NET weightage (1 to 10, where 9–10 = very high exam frequency / major chapter, 6–8 = moderate-high, 3–5 = standard/supporting), difficulty ("easy" | "medium" | "hard"), and estimatedMinutes (20 to 180) proportional to importance and depth.
 5. For every topic, provide:
    - paper (e.g., "Paper 1" or "Paper 2")
    - unit (e.g., "Unit 1: Teaching Aptitude")
    - title (concise topic title, max 160 chars)
-   - subtopics (array of concise subtopic strings, max 12 items)
-   - summary (2-3 sentence exam-focused overview)
-   - keyPoints (3-5 crisp high-yield UGC NET exam points)
-   - notes (IMPORTANT: preserve actual definitions, concepts, formulas, examples, thinkers, and facts directly from the uploaded/given material for this topic; if only syllabus headings were given, write solid exam-ready teaching notes)
+   - subtopics (array of concise subtopic strings, max 10 items)
+   - summary (crisp 2-sentence exam-focused overview)
+   - keyPoints (3-4 crisp high-yield UGC NET exam points)
+   - notes (concise 350–750 char study notes preserving actual definitions, concepts, formulas, examples, thinkers, and facts directly from the uploaded material)
 6. If the input mentions exam pattern details (papers, question count, marks, duration, units), summarize it in detectedExamPattern; otherwise return "".
 7. Return understandingSummary: a clear, friendly 1-2 sentence confirmation of what you read and understood from this file (e.g., subject, units/chapters found, and how they were divided by weightage across the student's remaining days).
-8. Also return materialExcerpt: a thorough, faithful 1500–6000 character digest preserving key definitions, facts, frameworks, and concepts from the uploaded material so the built-in teacher can teach directly from it later.
+8. Also return materialExcerpt: a faithful 1000–2500 character digest preserving key definitions, facts, frameworks, and concepts from the uploaded material so the built-in teacher can teach directly from it later.
 ${examPattern ? `Known exam pattern context: ${examPattern}` : ''}
 ${langInstruction}`,
     });
@@ -264,6 +364,7 @@ ${langInstruction}`,
     const response = await generateWithFallback(ai, {
       contents: { parts },
       config: {
+        maxOutputTokens: 8192,
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
         responseSchema: {

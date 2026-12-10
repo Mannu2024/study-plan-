@@ -18,6 +18,8 @@
         "theme": { "type": "string", "enum": ["light", "dark"] },
         "reminderEnabled": { "type": "boolean" },
         "reminderTime": { "type": "string", "maxLength": 10, "pattern": "^\\d{2}:\\d{2}$" },
+        "reminderEndTime": { "type": "string", "maxLength": 10, "pattern": "^\\d{2}:\\d{2}$" },
+        "reminderIntervalMinutes": { "type": "number", "description": "Minutes between recurring study reminders (0 = once daily, 60 = every 1 hr, max 720)" },
         "streakCount": { "type": "number" },
         "lastStudyDate": { "type": "string", "maxLength": 20 },
         "focusSessionDurationTotal": { "type": "number" },

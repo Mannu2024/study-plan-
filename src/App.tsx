@@ -60,6 +60,13 @@ import {
 import { t } from './utils/i18n';
 import { MAX_UPLOAD_BYTES, MAX_UPLOAD_MB, safeFetchJson } from './utils/api';
 import { UGC_NET_PAPER1_SAMPLE_TOPICS } from './utils/ugcNetSamples';
+import {
+  buildTodayReminderPayload,
+  deliverBrowserNotification,
+  formatIntervalLabel,
+  getCurrentReminderSlot,
+  playReminderChime,
+} from './utils/reminders';
 import { AuthGate } from './components/AuthGate';
 import { TodayView } from './components/TodayView';
 import { SyllabusView } from './components/SyllabusView';
@@ -89,7 +96,12 @@ export default function App() {
   const [redistributing, setRedistributing] = useState(false);
   const [chatDraft, setChatDraft] = useState('');
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
-  const [reminderBanner, setReminderBanner] = useState(false);
+  const [reminderAlert, setReminderAlert] = useState<{
+    title: string;
+    body: string;
+    pendingCount: number;
+  } | null>(null);
+  const [snoozedUntilMs, setSnoozedUntilMs] = useState<number>(0);
 
   // Interactive Topic Teacher modal state
   const [teachingTopicId, setTeachingTopicId] = useState<string | null>(null);
@@ -182,38 +194,112 @@ export default function App() {
     };
   }, [authReady, user?.uid, user?.emailVerified, verifiedTick, showToast]);
 
-  // Daily study reminder watcher
+  // Hourly & customizable study reminder watcher (notifies while today's tasks remain pending)
   useEffect(() => {
-    if (!profile?.reminderEnabled) return;
-    const checkReminder = () => {
+    if (!user || !profile?.reminderEnabled) return;
+
+    const triggerReminderCheck = () => {
+      const now = new Date();
+      if (snoozedUntilMs && now.getTime() < snoozedUntilMs) return;
+
       const todayKey = getTodayDateKey();
-      const storageKey = `ugcnet_reminded_${todayKey}`;
+      const startTime = profile.reminderTime || '08:00';
+      const endTime = profile.reminderEndTime || '22:00';
+      const intervalMins =
+        typeof profile.reminderIntervalMinutes === 'number'
+          ? profile.reminderIntervalMinutes
+          : 60;
+
+      const slot = getCurrentReminderSlot(startTime, endTime, intervalMins, now);
+      if (!slot) return;
+
+      const payload = buildTodayReminderPayload(profile, topics, false);
+      // Stay quiet automatically once all of today's tasks are finished
+      if (payload.pendingCount === 0) return;
+
+      const storageKey = `ugcnet_reminded_${user.uid}_${todayKey}_${slot.slotKey}`;
       if (localStorage.getItem(storageKey)) return;
 
-      const now = new Date();
-      const nowHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(
-        now.getMinutes()
-      ).padStart(2, '0')}`;
-
-      if (nowHHMM >= (profile.reminderTime || '08:00')) {
-        localStorage.setItem(storageKey, '1');
-        setReminderBanner(true);
-        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-          const todayCount = topics.filter((tp) => tp.scheduledDate === todayKey && !tp.completed).length;
-          new Notification(t(profile.language, 'appFullTitle'), {
-            body:
-              profile.language === 'hi'
-                ? `आज की योजना तैयार है: ${todayCount} लंबित विषय बाकी हैं।`
-                : `Your daily UGC NET study plan is ready (${todayCount} pending topic(s) today).`,
-          });
-        }
-      }
+      localStorage.setItem(storageKey, '1');
+      setReminderAlert({
+        title: payload.title,
+        body: payload.body,
+        pendingCount: payload.pendingCount,
+      });
+      playReminderChime();
+      void deliverBrowserNotification(
+        payload.title,
+        payload.body,
+        `ugcnet-reminder-${todayKey}-${slot.slotKey}`
+      );
     };
 
-    checkReminder();
-    const interval = window.setInterval(checkReminder, 30000);
+    triggerReminderCheck();
+    const interval = window.setInterval(triggerReminderCheck, 20000);
     return () => window.clearInterval(interval);
-  }, [profile?.reminderEnabled, profile?.reminderTime, profile?.language, topics]);
+  }, [
+    user,
+    profile?.reminderEnabled,
+    profile?.reminderTime,
+    profile?.reminderEndTime,
+    profile?.reminderIntervalMinutes,
+    profile?.language,
+    topics,
+    snoozedUntilMs,
+  ]);
+
+  const handleTestReminder = useCallback(async () => {
+    if (!profile) return;
+    const payload = buildTodayReminderPayload(profile, topics, true);
+    setReminderAlert({
+      title: payload.title,
+      body: payload.body,
+      pendingCount: payload.pendingCount,
+    });
+    playReminderChime();
+    const sentNative = await deliverBrowserNotification(
+      payload.title,
+      payload.body,
+      `ugcnet-test-${Date.now()}`
+    );
+    showToast(
+      sentNative
+        ? lang === 'hi'
+          ? 'टेस्ट नोटिफिकेशन भेज दिया गया!'
+          : 'Test notification sent!'
+        : lang === 'hi'
+          ? 'इन-ऐप रिमाइंडर अलर्ट सक्रिय है।'
+          : 'In-app study reminder preview triggered.'
+    );
+  }, [profile, topics, lang, showToast]);
+
+  const handleSnoozeReminder = useCallback(() => {
+    setReminderAlert(null);
+    const resumeAt = Date.now() + 15 * 60 * 1000;
+    setSnoozedUntilMs(resumeAt);
+    showToast(
+      lang === 'hi'
+        ? 'रिमाइंडर 15 मिनट के लिए स्नूज़ किया गया।'
+        : 'Reminder snoozed for 15 minutes.'
+    );
+    window.setTimeout(() => {
+      if (!profile) return;
+      const payload = buildTodayReminderPayload(profile, topics, false);
+      if (payload.pendingCount > 0) {
+        setReminderAlert({
+          title: payload.title,
+          body: payload.body,
+          pendingCount: payload.pendingCount,
+        });
+        playReminderChime();
+        void deliverBrowserNotification(
+          payload.title,
+          payload.body,
+          `ugcnet-snooze-${Date.now()}`
+        );
+      }
+    }, 15 * 60 * 1000);
+  }, [lang, profile, topics, showToast]);
 
   const calendar = useMemo(() => {
     if (!profile) return [];
@@ -587,6 +673,8 @@ export default function App() {
     theme?: ThemeMode;
     reminderEnabled?: boolean;
     reminderTime?: string;
+    reminderEndTime?: string;
+    reminderIntervalMinutes?: number;
   }) => {
     if (!user || !profile) return;
     setProfile((prev) => (prev ? { ...prev, ...updates } : prev));
@@ -966,26 +1054,48 @@ export default function App() {
         </div>
       </header>
 
-      {/* In-App Daily Study Reminder Banner */}
-      {reminderBanner && profile && (
+      {/* In-App Hourly / Custom Study Reminder Banner */}
+      {reminderAlert && profile && (
         <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4">
-          <div className="bg-indigo-600 text-white rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 text-sm font-medium">
-              <Bell className="w-4 h-4 shrink-0" />
-              <span>
-                {lang === 'hi'
-                  ? 'दैनिक अध्ययन रिमाइंडर: आज के UGC NET विषय पूरे करने का समय हो गया है!'
-                  : "Daily Study Reminder: Time to review previous day's topics and complete today's UGC NET plan!"}
-              </span>
+          <div className="bg-indigo-600 text-white rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+            <div className="flex items-start sm:items-center gap-2.5 text-sm font-medium min-w-0">
+              <Bell className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
+              <div className="min-w-0">
+                <span className="font-semibold">{reminderAlert.title}: </span>
+                <span>{reminderAlert.body}</span>
+                <span className="ml-2 text-xs text-indigo-100 whitespace-nowrap">
+                  ({formatIntervalLabel(profile.reminderIntervalMinutes ?? 60, lang)})
+                </span>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setReminderBanner(false)}
-              className="p-1.5 rounded-lg hover:bg-white/15 shrink-0"
-              aria-label="Dismiss reminder"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedDate(getTodayDateKey());
+                  setActiveTab('today');
+                  setReminderAlert(null);
+                }}
+                className="min-h-[34px] px-3 py-1 rounded-lg bg-white text-indigo-700 text-xs font-semibold hover:bg-indigo-50 transition-colors whitespace-nowrap"
+              >
+                {lang === 'hi' ? 'आज के कार्य खोलें' : "Open Today's Plan"}
+              </button>
+              <button
+                type="button"
+                onClick={handleSnoozeReminder}
+                className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white/15 text-white text-xs font-semibold hover:bg-white/25 transition-colors whitespace-nowrap"
+              >
+                {lang === 'hi' ? '15 मि स्नूज़' : 'Snooze 15m'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setReminderAlert(null)}
+                className="p-1.5 rounded-lg hover:bg-white/15 shrink-0"
+                aria-label="Dismiss reminder"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1132,6 +1242,7 @@ export default function App() {
           onClose={() => setSetupOpen(false)}
           onSaveSetup={handleSaveSetup}
           onUpdatePrefs={handleUpdatePrefs}
+          onTestReminder={handleTestReminder}
           onSignOut={handleSignOut}
         />
       )}

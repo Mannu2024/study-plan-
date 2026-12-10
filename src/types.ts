@@ -23,7 +23,9 @@ export interface StudyProfile {
   language: Language;
   theme: ThemeMode;
   reminderEnabled: boolean;
-  reminderTime: string; // HH:MM
+  reminderTime: string; // HH:MM (start time)
+  reminderEndTime: string; // HH:MM (end time / quiet hours start)
+  reminderIntervalMinutes: number; // 0 = once daily, 60 = every 1 hr, etc.
   streakCount: number;
   lastStudyDate: string; // YYYY-MM-DD or ""
   focusSessionDurationTotal: number; // total focus minutes logged

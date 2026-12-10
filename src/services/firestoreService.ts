@@ -62,6 +62,8 @@ export function createDefaultProfile(userId: string, displayName: string): Study
     theme: 'light',
     reminderEnabled: false,
     reminderTime: '08:00',
+    reminderEndTime: '22:00',
+    reminderIntervalMinutes: 60,
     streakCount: 0,
     lastStudyDate: '',
     focusSessionDurationTotal: 0,
@@ -85,6 +87,15 @@ export async function ensureUserProfile(
         ...defaults,
         ...data,
         userId,
+        reminderEndTime:
+          typeof data.reminderEndTime === 'string' && /^\d{2}:\d{2}$/.test(data.reminderEndTime)
+            ? data.reminderEndTime
+            : '22:00',
+        reminderIntervalMinutes:
+          typeof data.reminderIntervalMinutes === 'number' &&
+          Number.isFinite(data.reminderIntervalMinutes)
+            ? Math.min(720, Math.max(0, Math.round(data.reminderIntervalMinutes)))
+            : 60,
         focusSessionDurationTotal: Number(data.focusSessionDurationTotal) || 0,
         distractionCountTotal: Number(data.distractionCountTotal) || 0,
         focusDailyLogs:
@@ -138,7 +149,18 @@ export async function updateProfileSchedule(
 
 export async function updateProfilePreferences(
   userId: string,
-  updates: Partial<Pick<StudyProfile, 'displayName' | 'language' | 'theme' | 'reminderEnabled' | 'reminderTime'>>
+  updates: Partial<
+    Pick<
+      StudyProfile,
+      | 'displayName'
+      | 'language'
+      | 'theme'
+      | 'reminderEnabled'
+      | 'reminderTime'
+      | 'reminderEndTime'
+      | 'reminderIntervalMinutes'
+    >
+  >
 ): Promise<void> {
   const path = `users/${userId}`;
   try {
@@ -147,7 +169,20 @@ export async function updateProfilePreferences(
     if (updates.language !== undefined) payload.language = updates.language === 'hi' ? 'hi' : 'en';
     if (updates.theme !== undefined) payload.theme = updates.theme === 'dark' ? 'dark' : 'light';
     if (updates.reminderEnabled !== undefined) payload.reminderEnabled = Boolean(updates.reminderEnabled);
-    if (updates.reminderTime !== undefined) payload.reminderTime = clampString(updates.reminderTime, 10) || '08:00';
+    if (updates.reminderTime !== undefined) {
+      const rt = clampString(updates.reminderTime, 10);
+      payload.reminderTime = /^\d{2}:\d{2}$/.test(rt) ? rt : '08:00';
+    }
+    if (updates.reminderEndTime !== undefined) {
+      const ret = clampString(updates.reminderEndTime, 10);
+      payload.reminderEndTime = /^\d{2}:\d{2}$/.test(ret) ? ret : '22:00';
+    }
+    if (updates.reminderIntervalMinutes !== undefined) {
+      payload.reminderIntervalMinutes = Math.min(
+        720,
+        Math.max(0, Math.round(Number(updates.reminderIntervalMinutes) || 0))
+      );
+    }
 
     await updateDoc(doc(db, 'users', userId), payload);
   } catch (err) {

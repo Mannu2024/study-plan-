@@ -58,6 +58,8 @@ export function createDefaultProfile(userId: string, displayName: string): Study
     theme: 'light',
     reminderEnabled: false,
     reminderTime: '08:00',
+    reminderEndTime: '22:00',
+    reminderIntervalMinutes: 60,
     streakCount: 0,
     lastStudyDate: '',
     focusSessionDurationTotal: 0,
@@ -103,7 +105,18 @@ export async function updateProfileSchedule(
 
 export async function updateProfilePreferences(
   userId: string,
-  updates: Partial<Pick<StudyProfile, 'displayName' | 'language' | 'theme' | 'reminderEnabled' | 'reminderTime'>>
+  updates: Partial<
+    Pick<
+      StudyProfile,
+      | 'displayName'
+      | 'language'
+      | 'theme'
+      | 'reminderEnabled'
+      | 'reminderTime'
+      | 'reminderEndTime'
+      | 'reminderIntervalMinutes'
+    >
+  >
 ): Promise<void> {
   const current = await ensureUserProfile(userId, 'UGC NET Aspirant');
   writeJson(KEYS.profile, { ...current, ...updates });

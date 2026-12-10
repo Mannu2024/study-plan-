@@ -69,6 +69,7 @@ service cloud.firestore {
           'userId', 'displayName', 'examName', 'examDate', 'startDate',
           'dailyHours', 'offDays', 'revisionDays', 'examPatternSummary',
           'language', 'theme', 'reminderEnabled', 'reminderTime',
+          'reminderEndTime', 'reminderIntervalMinutes',
           'streakCount', 'lastStudyDate', 'focusSessionDurationTotal',
           'distractionCountTotal', 'focusDailyLogs', 'createdAt', 'updatedAt'
         ])
@@ -87,6 +88,8 @@ service cloud.firestore {
         && data.theme in ['light', 'dark']
         && data.reminderEnabled is bool
         && data.reminderTime is string && data.reminderTime.size() <= 10 && data.reminderTime.matches('^\\d{2}:\\d{2}$')
+        && (!('reminderEndTime' in data) || (data.reminderEndTime is string && data.reminderEndTime.size() <= 10 && data.reminderEndTime.matches('^\\d{2}:\\d{2}$')))
+        && (!('reminderIntervalMinutes' in data) || (data.reminderIntervalMinutes is number && data.reminderIntervalMinutes >= 0 && data.reminderIntervalMinutes <= 720))
         && data.streakCount is number && data.streakCount >= 0 && data.streakCount <= 3650
         && data.lastStudyDate is string && data.lastStudyDate.size() <= 20
         && (!('focusSessionDurationTotal' in data) || (data.focusSessionDurationTotal is number && data.focusSessionDurationTotal >= 0 && data.focusSessionDurationTotal <= 1000000))
@@ -215,7 +218,8 @@ service cloud.firestore {
           ]) ||
           // Action 3: Update UI preferences and reminders
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'language', 'theme', 'reminderEnabled', 'reminderTime', 'updatedAt'
+            'displayName', 'language', 'theme', 'reminderEnabled', 'reminderTime',
+            'reminderEndTime', 'reminderIntervalMinutes', 'updatedAt'
           ]) ||
           // Action 4: Update study streak
           incoming().diff(existing()).affectedKeys().hasOnly([

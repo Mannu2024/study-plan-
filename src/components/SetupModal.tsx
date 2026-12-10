@@ -1,8 +1,14 @@
 import React, { useState } from 'react';
-import { X, Bell, Moon, Sun, Globe, Loader2, LogOut } from 'lucide-react';
+import { X, Bell, Moon, Sun, Globe, Loader2, LogOut, Clock, Send } from 'lucide-react';
 import type { Language, StudyProfile, ThemeMode } from '../types';
 import { DAY_NAMES, t } from '../utils/i18n';
 import { addDays, computeAutoRevisionDays, getDaysRemaining, getTodayDateKey } from '../utils/scheduler';
+import {
+  formatIntervalLabel,
+  formatMinutesTo12Hour,
+  getNextReminderLabel,
+  parseHHMMToMinutes,
+} from '../utils/reminders';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface SetupModalProps {
@@ -21,7 +27,10 @@ interface SetupModalProps {
     theme?: ThemeMode;
     reminderEnabled?: boolean;
     reminderTime?: string;
+    reminderEndTime?: string;
+    reminderIntervalMinutes?: number;
   }) => Promise<void>;
+  onTestReminder?: () => Promise<void>;
   userEmail?: string;
   onSignOut?: () => void;
 }
@@ -31,6 +40,7 @@ export const SetupModal: React.FC<SetupModalProps> = ({
   onClose,
   onSaveSetup,
   onUpdatePrefs,
+  onTestReminder,
   userEmail,
   onSignOut,
 }) => {
@@ -48,7 +58,12 @@ export const SetupModal: React.FC<SetupModalProps> = ({
   const [examPatternSummary, setExamPatternSummary] = useState(profile.examPatternSummary);
   const [reminderEnabled, setReminderEnabled] = useState(profile.reminderEnabled);
   const [reminderTime, setReminderTime] = useState(profile.reminderTime || '08:00');
+  const [reminderEndTime, setReminderEndTime] = useState(profile.reminderEndTime || '22:00');
+  const [reminderIntervalMinutes, setReminderIntervalMinutes] = useState(
+    typeof profile.reminderIntervalMinutes === 'number' ? profile.reminderIntervalMinutes : 60
+  );
   const [saving, setSaving] = useState(false);
+  const [testingNotif, setTestingNotif] = useState(false);
   const [notifHint, setNotifHint] = useState('');
 
   const handleExamDateChange = (newDate: string) => {
@@ -80,20 +95,53 @@ export const SetupModal: React.FC<SetupModalProps> = ({
 
   const handleToggleReminder = async () => {
     const next = !reminderEnabled;
+    setNotifHint('');
     if (next && typeof window !== 'undefined' && 'Notification' in window) {
       if (Notification.permission === 'default') {
         const perm = await Notification.requestPermission();
         if (perm !== 'granted') {
           setNotifHint(
             lang === 'hi'
-              ? 'ब्राउज़र नोटिफिकेशन अनुमति अस्वीकृत है; ऐप के भीतर रिमाइंडर दिखेगा।'
-              : 'Browser notification permission was blocked; an in-app daily reminder banner will still appear.'
+              ? 'ब्राउज़र नोटिफिकेशन अनुमति अस्वीकृत है; ऐप के भीतर रिमाइंडर बैनर और आवाज़ फिर भी काम करेंगे।'
+              : 'Browser notification permission was blocked; in-app reminder banners and chime alerts will still work.'
           );
         }
+      } else if (Notification.permission === 'denied') {
+        setNotifHint(
+          lang === 'hi'
+            ? 'आपके ब्राउज़र सेटिंग में नोटिफिकेशन ब्लॉक हैं। साइट सेटिंग से उन्हें Allow करें (इन-ऐप रिमाइंडर अभी भी सक्रिय रहेंगे)।'
+            : 'Notifications are blocked in your browser site settings. Allow them for phone/OS alerts (in-app reminders will still appear).'
+        );
       }
     }
     setReminderEnabled(next);
-    await onUpdatePrefs({ reminderEnabled: next, reminderTime });
+    await onUpdatePrefs({
+      reminderEnabled: next,
+      reminderTime,
+      reminderEndTime,
+      reminderIntervalMinutes,
+    });
+  };
+
+  const handleTestNotification = async () => {
+    if (!onTestReminder) return;
+    setTestingNotif(true);
+    setNotifHint('');
+    try {
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+        await Notification.requestPermission();
+      }
+      await onTestReminder();
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission !== 'granted') {
+        setNotifHint(
+          lang === 'hi'
+            ? 'इन-ऐप टेस्ट अलर्ट दिखाया गया (OS नोटिफिकेशन के लिए ब्राउज़र में Notifications Allow करें)।'
+            : 'In-app test alert triggered. Allow browser Notifications to also receive OS lock-screen alerts.'
+        );
+      }
+    } finally {
+      setTestingNotif(false);
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -108,7 +156,12 @@ export const SetupModal: React.FC<SetupModalProps> = ({
         revisionDays,
         examPatternSummary: examPatternSummary.trim(),
       });
-      await onUpdatePrefs({ reminderEnabled, reminderTime });
+      await onUpdatePrefs({
+        reminderEnabled,
+        reminderTime,
+        reminderEndTime,
+        reminderIntervalMinutes,
+      });
       onClose();
     } finally {
       setSaving(false);
@@ -340,35 +393,152 @@ export const SetupModal: React.FC<SetupModalProps> = ({
             />
           </div>
 
-          {/* Daily Reminder Notification */}
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+          {/* Hourly & Customizable Study Reminder Notifications */}
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3.5">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <Bell className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  {t(lang, 'reminders')}
-                </span>
+                <Bell className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <div>
+                  <span className="block text-xs font-bold text-slate-800 dark:text-slate-100">
+                    {lang === 'hi'
+                      ? 'अध्ययन रिमाइंडर और कस्टम समय'
+                      : 'Study Reminders & Custom Timing'}
+                  </span>
+                  <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                    {lang === 'hi'
+                      ? 'आज के बाकी कार्यों के लिए हर घंटे या अपने समय अनुसार अलर्ट पाएं'
+                      : "Reminds you to finish today's pending work at your chosen interval"}
+                  </span>
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="time"
-                  value={reminderTime}
-                  onChange={(e) => setReminderTime(e.target.value)}
-                  className="min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100"
-                />
-                <button
-                  type="button"
-                  onClick={handleToggleReminder}
-                  className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                    reminderEnabled
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  {reminderEnabled ? t(lang, 'reminderActive') : t(lang, 'enableReminder')}
-                </button>
+              <button
+                type="button"
+                onClick={handleToggleReminder}
+                className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  reminderEnabled
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                {reminderEnabled ? t(lang, 'reminderActive') : t(lang, 'enableReminder')}
+              </button>
+            </div>
+
+            {/* Repeat Frequency Presets + Custom Minutes */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-2">
+                  {lang === 'hi' ? 'रिमाइंडर अंतराल (कितनी देर में याद दिलाएं)' : 'Remind Me Frequency'}
+                </label>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {[
+                    { mins: 30, en: '30m', hi: '30मि' },
+                    { mins: 60, en: '1 hr', hi: '1 घं' },
+                    { mins: 120, en: '2 hr', hi: '2 घं' },
+                    { mins: 180, en: '3 hr', hi: '3 घं' },
+                    { mins: 0, en: '1x/day', hi: '1x/दिन' },
+                  ].map((opt) => {
+                    const active = reminderIntervalMinutes === opt.mins;
+                    return (
+                      <button
+                        key={opt.mins}
+                        type="button"
+                        onClick={() => setReminderIntervalMinutes(opt.mins)}
+                        className={`min-h-[38px] rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                          active
+                            ? 'bg-indigo-600 border-indigo-600 text-white'
+                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {lang === 'hi' ? opt.hi : opt.en}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Custom Interval + Start/End Active Study Hours */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    {lang === 'hi' ? 'शुरू समय (Start)' : 'Start Time'}
+                  </label>
+                  <input
+                    type="time"
+                    value={reminderTime}
+                    onChange={(e) => setReminderTime(e.target.value)}
+                    className="w-full min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    {lang === 'hi' ? 'अंतिम समय (End)' : 'End Time'}
+                  </label>
+                  <input
+                    type="time"
+                    value={reminderEndTime}
+                    onChange={(e) => setReminderEndTime(e.target.value)}
+                    disabled={reminderIntervalMinutes === 0}
+                    className="w-full min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 disabled:opacity-45 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    {lang === 'hi' ? 'कस्टम मिनट' : 'Custom (min)'}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={360}
+                    step={5}
+                    value={reminderIntervalMinutes}
+                    onChange={(e) => {
+                      const v = Math.min(360, Math.max(0, Math.round(Number(e.target.value) || 0)));
+                      setReminderIntervalMinutes(v);
+                    }}
+                    placeholder="60"
+                    className="w-full min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              </div>
+
+              {/* Schedule Summary + Test Notification Button */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-800">
+                <div className="flex items-start gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                  <Clock className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                  <span>
+                    {formatIntervalLabel(reminderIntervalMinutes, lang)}
+                    {reminderIntervalMinutes > 0
+                      ? ` · ${formatMinutesTo12Hour(parseHHMMToMinutes(reminderTime, 480))} – ${formatMinutesTo12Hour(parseHHMMToMinutes(reminderEndTime, 1320))}`
+                      : ` · ${formatMinutesTo12Hour(parseHHMMToMinutes(reminderTime, 480))}`}
+                    {' · '}
+                    <strong className="text-slate-800 dark:text-slate-100">
+                      {lang === 'hi' ? 'अगला: ' : 'Next: '}
+                      {getNextReminderLabel(reminderTime, reminderEndTime, reminderIntervalMinutes, lang)}
+                    </strong>
+                  </span>
+                </div>
+
+                {onTestReminder && (
+                  <button
+                    type="button"
+                    onClick={handleTestNotification}
+                    disabled={testingNotif}
+                    className="min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {testingNotif ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
+                    <span>{lang === 'hi' ? 'टेस्ट नोटिफिकेशन भेजें' : 'Test Notification'}</span>
+                  </button>
+                )}
               </div>
             </div>
+
             {notifHint && <p className="text-xs text-amber-600 dark:text-amber-400">{notifHint}</p>}
           </div>
 
